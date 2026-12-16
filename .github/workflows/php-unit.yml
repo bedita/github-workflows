@@ -16,6 +16,11 @@ on:
         required: false
         type: number
         default: 85
+      install_gettext:
+        description: Install gettext utilities (msgfmt, msgmerge, ...) before running tests
+        required: false
+        type: boolean
+        default: true
 
 jobs:
 
@@ -29,6 +34,7 @@ jobs:
       BEDITA_ADMIN_USR: admin
       BEDITA_ADMIN_PWD: admin
       BEDITA_DOCKER_IMG: "bedita/bedita:${{ inputs.bedita_version }}"
+      PHP_EXTENSIONS: 'mbstring, intl, pdo_mysql.pdo'
 
     strategy:
       matrix:
@@ -36,41 +42,38 @@ jobs:
 
     steps:
 
-      - name: 'Install gettext'
-        run: 'sudo apt-get install -y gettext'
-
       - name: 'Checkout current revision'
         uses: 'actions/checkout@v7'
 
-      - name: 'Composer config GH token if available'
-        run: 'if [ -n "$GH_TOKEN" ]; then composer config github-oauth.github.com ${GH_TOKEN}; fi'
-
-      - name: 'Docker pull bedita image'
-        run: 'docker pull ${BEDITA_DOCKER_IMG}'
-
-      - name: 'Docker inspect bedita image'
-        run: 'docker inspect ${BEDITA_DOCKER_IMG}'
-
-      - name: 'Docker run bedita image'
+      - name: 'Start BEdita API container in background'
         run: 'docker run --name api -d -p 127.0.0.1:8080:80 --env BEDITA_API_KEY=${BEDITA_API_KEY} --env BEDITA_ADMIN_USR=${BEDITA_ADMIN_USR} --env BEDITA_ADMIN_PWD=${BEDITA_ADMIN_PWD} ${BEDITA_DOCKER_IMG}'
 
-      - name: 'Wait for 10'
-        run: 'sleep 10'
+      - name: 'Setup PHP extensions cache'
+        id: 'extcache'
+        uses: 'shivammathur/cache-extensions@v1'
+        with:
+          php-version: '${{ matrix.php-version }}'
+          extensions: '${{ env.PHP_EXTENSIONS }}'
+          key: 'php-extensions-v1'
 
-      - name: 'Docker ps - show all containers'
-        run: 'docker ps -a'
-
-      - name: 'Docker exec on api container: ls -la of webroot and webroot/_files'
-        run: 'docker exec api ls -la . webroot webroot/_files'
+      - name: 'Cache PHP extensions'
+        uses: 'actions/cache@v6'
+        with:
+          path: '${{ steps.extcache.outputs.dir }}'
+          key: '${{ steps.extcache.outputs.key }}'
+          restore-keys: '${{ steps.extcache.outputs.key }}'
 
       - name: 'Setup PHP'
         uses: 'shivammathur/setup-php@v2'
         with:
           php-version: '${{ matrix.php-version }}'
           tools: 'composer:v2'
-          extensions: 'mbstring, intl, pdo_mysql.pdo'
+          extensions: '${{ env.PHP_EXTENSIONS }}'
           coverage: 'pcov'
           ini-values: 'pcov.directory=., pcov.exclude="~vendor~"'
+
+      - name: 'Composer config GH token if available'
+        run: 'if [ -n "$GH_TOKEN" ]; then composer config github-oauth.github.com ${GH_TOKEN}; fi'
 
       - name: 'Discover Composer cache directory'
         id: 'cachedir'
@@ -80,7 +83,7 @@ jobs:
         uses: 'actions/cache@v6'
         with:
           path: '${{ steps.cachedir.outputs.path }}'
-          key: "composer-${{ matrix.php-version }}-${{ hashFiles('**/composer.json') }}"
+          key: "composer-${{ matrix.php-version }}-${{ hashFiles('**/composer.json', '**/composer.lock') }}"
           restore-keys: |
             composer-${{ matrix.php-version }}-
             composer-
@@ -90,6 +93,19 @@ jobs:
 
       - name: 'Dump Composer autoloader'
         run: 'composer dump-autoload --classmap-authoritative --no-cache'
+
+      - name: 'Install gettext'
+        if: ${{ inputs.install_gettext }}
+        run: 'sudo apt-get install -y gettext'
+
+      - name: 'Wait for BEdita API to be ready'
+        run: |
+          if ! timeout 120 bash -c 'until curl -sf -o /dev/null -H "X-Api-Key: ${BEDITA_API_KEY}" "${BEDITA_API}/status"; do sleep 1; done'; then
+            echo "::error::BEdita API not ready after 120s"
+            docker ps -a
+            docker logs api
+            exit 1
+          fi
 
       - name: 'Set file prefix in environment'
         run: echo "FILE_PREFIX=${{ github.run_id }}-${{ inputs.bedita_version }}-${{ matrix.php-version }}-${{ strategy.job-index }}" >> $GITHUB_ENV
@@ -123,3 +139,7 @@ jobs:
         with:
           name: 'BEDITA-${{ inputs.bedita_version }}-PHP-${{ matrix.php-version }}-strategy-job-index-${{ strategy.job-index }}-${{ github.sha }}'
           path: '${{ env.FILE_PREFIX }}-clover.xml'
+
+      - name: 'Show BEdita API container logs on failure'
+        if: ${{ failure() }}
+        run: 'docker logs api'

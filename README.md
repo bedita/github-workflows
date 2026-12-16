@@ -114,6 +114,9 @@ jobs:
 
 Phpunit checks on specified php versions and bedita versions.
 Parameter `coverage_min_percentage` can be used to specify minimum required coverage to pass tests (default is 85).
+Parameter `install_gettext` can be set to `false` to skip `gettext` utilities installation when tests don't need them (default is `true`).
+
+The BEdita API container is started in background at the beginning of the job; tests start as soon as the API `/status` endpoint responds (max 120s).
 
 Usage:
 
